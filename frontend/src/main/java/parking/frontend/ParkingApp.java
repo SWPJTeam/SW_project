@@ -1,5 +1,7 @@
 package parking.frontend;
 
+import com.formdev.flatlaf.FlatDarkLaf;
+
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableModel;
@@ -28,9 +30,12 @@ import static parking.frontend.ParkingData.*;
 public final class ParkingApp {
     private static final ZoneId KOREA = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter DISPLAY_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
-    private static final Color BACKGROUND = new Color(241, 245, 248);
-    private static final Color INK = new Color(21, 41, 58);
-    private static final Color ERROR = new Color(163, 36, 54);
+    private static final Color BACKGROUND = new Color(25, 30, 43);
+    private static final Color INK = new Color(232, 237, 246);
+    private static final Color ACCENT = new Color(159, 170, 255);
+    private static final Color NAVY = new Color(31, 37, 53);
+    private static final Color SURFACE = new Color(39, 46, 65);
+    private static final Color ERROR = new Color(255, 170, 180);
 
     private final ParkingApi api;
     private final JLabel status = new JLabel("메뉴에서 작업을 선택하세요.");
@@ -49,7 +54,14 @@ public final class ParkingApp {
         if (!List.of("prototype", "srs").contains(mode) || args.length > 2) {
             throw new IllegalArgumentException("실행 인수는 서버 주소와 prototype 또는 srs 모드입니다.");
         }
-        SwingUtilities.invokeLater(() -> new ParkingApp(api).show(url, mode.equals("prototype")));
+        SwingUtilities.invokeLater(() -> {
+            FlatDarkLaf.setup();
+            UIManager.put("Component.arc", 10);
+            UIManager.put("Button.arc", 10);
+            UIManager.put("TextComponent.arc", 10);
+            UIManager.put("Component.focusColor", ACCENT);
+            new ParkingApp(api).show(url, mode.equals("prototype"));
+        });
     }
 
     private void show(String url, boolean prototype) {
@@ -60,14 +72,19 @@ public final class ParkingApp {
         root.setBorder(new EmptyBorder(18, 20, 18, 20));
 
         JPanel header = new JPanel(new GridLayout(0, 1, 0, 5));
-        header.setOpaque(false);
+        header.setBackground(NAVY);
+        header.setBorder(new EmptyBorder(14, 18, 14, 18));
         JLabel title = new JLabel("주차장 관리 시스템");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 24));
-        title.setForeground(INK);
+        title.setForeground(Color.WHITE);
         header.add(title);
-        header.add(new JLabel("API 서버  " + url + (prototype ? "  ·  현재 백엔드" : "  ·  작업 명세서 API")));
+        JLabel connection = new JLabel("API 서버  " + url + (prototype ? "  ·  현재 백엔드" : "  ·  작업 명세서 API"));
+        connection.setForeground(new Color(207, 224, 235));
+        header.add(connection);
 
-        JTabbedPane menus = new JTabbedPane();
+        JTabbedPane menus = new JTabbedPane(JTabbedPane.LEFT);
+        menus.putClientProperty("JTabbedPane.minimumTabWidth", 118);
+        menus.putClientProperty("JTabbedPane.tabHeight", 46);
         if (prototype) {
             PrototypeParkingApi connected = new PrototypeParkingApi(api);
             menus.addTab("일반 사용자", prototypeUser(connected));
@@ -78,13 +95,16 @@ public final class ParkingApp {
         }
 
         status.setForeground(INK);
+        status.setOpaque(true);
+        status.setBackground(SURFACE);
+        status.setBorder(new EmptyBorder(9, 12, 9, 12));
         status.putClientProperty("html.disable", true);
         root.add(header, BorderLayout.NORTH);
         root.add(menus, BorderLayout.CENTER);
         root.add(status, BorderLayout.SOUTH);
         frame.setContentPane(root);
-        frame.setMinimumSize(new Dimension(900, 530));
-        frame.setSize(960, 620);
+        frame.setMinimumSize(new Dimension(1040, 560));
+        frame.setSize(1100, 660);
         frame.setLocationByPlatform(true);
         frame.setVisible(true);
     }
@@ -123,25 +143,67 @@ public final class ParkingApp {
                     receipt.zone(), receipt.seconds() / 60, receipt.seconds() % 60, won(receipt.fee()))),
                     "출차를 정산했습니다.");
         });
-        JPanel forms = new JPanel(new GridLayout(0, 1));
-        forms.add(row(label("입차 차량 번호", entryPlate), entryPlate,
-                label("차종", vehicleType), vehicleType, entry));
-        forms.add(row(label("출차 차량 번호", exitPlate), exitPlate, exit));
-        forms.add(row(new JLabel("현재 서버는 기본 요금 정산을 지원합니다. 정기권·할인은 연동 준비 중입니다.")));
+        JPanel forms = new JPanel(new GridLayout(1, 2, 14, 0));
+        forms.add(vehicleForm("입차", entryPlate, row(label("차종", vehicleType), vehicleType), entry));
+        forms.add(vehicleForm("출차", exitPlate, new JLabel("현재 서버는 기본 요금으로 정산합니다."), exit));
+        showText(result, "차량 번호를 입력하면 이곳에 입차 확인이나 출차 영수증이 표시됩니다.");
         return panel(forms, new JScrollPane(result));
     }
 
+    private static JPanel vehicleForm(String heading, JTextField plate, JComponent details, JButton submit) {
+        JPanel card = card();
+        JLabel title = new JLabel(heading);
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 19f));
+        card.add(title);
+        card.add(row(label("차량 번호", plate), plate));
+        card.add(details);
+        card.add(row(submit));
+        plate.addActionListener(event -> submit.doClick());
+        return card;
+    }
+
     private JPanel prototypeAdmin(PrototypeParkingApi connected) {
-        Grid zones = new Grid("구역", "주차 중 차량(대)");
+        JLabel general = valueLabel();
+        JLabel large = valueLabel();
+        JLabel ev = valueLabel();
+        JLabel total = valueLabel();
+        JPanel counts = new JPanel(new GridLayout(1, 4, 12, 0));
+        counts.setOpaque(false);
+        addCount(counts, "일반 차량", general);
+        addCount(counts, "화물차·버스", large);
+        addCount(counts, "전기차 충전", ev);
+        addCount(counts, "전체 주차 중", total);
         JButton refresh = button("현황 조회", () -> run(connected::zones, summary -> {
-            zones.clear();
-            zones.add(ZoneType.GENERAL, summary.general());
-            zones.add(ZoneType.LARGE, summary.large());
-            zones.add(ZoneType.EV_CHARGING, summary.evCharging());
-            zones.add("전체", summary.activeCount());
+            general.setText(summary.general() + "대");
+            large.setText(summary.large() + "대");
+            ev.setText(summary.evCharging() + "대");
+            total.setText(summary.activeCount() + "대");
         }, "구역별 주차 대수를 조회했습니다."));
-        return panel(row(refresh, new JLabel("면별 상태·차량 검색·이용 내역은 연동 준비 중입니다.")),
-                zones.scroll);
+        JPanel result = new JPanel(new BorderLayout());
+        result.setOpaque(false);
+        result.add(counts, BorderLayout.NORTH);
+        return panel(row(refresh, new JLabel("면별 상태·차량 검색·이용 내역은 API 연동 준비 중입니다.")), result);
+    }
+
+    private static JPanel card() {
+        JPanel card = new JPanel(new GridLayout(0, 1, 0, 4));
+        card.setBackground(SURFACE);
+        card.setBorder(new EmptyBorder(12, 16, 12, 16));
+        return card;
+    }
+
+    private static JLabel valueLabel() {
+        JLabel label = new JLabel("미조회");
+        label.setFont(label.getFont().deriveFont(Font.BOLD, 23f));
+        label.setForeground(ACCENT);
+        return label;
+    }
+
+    private static void addCount(JPanel counts, String title, JLabel value) {
+        JPanel card = card();
+        card.add(new JLabel(title));
+        card.add(value);
+        counts.add(card);
     }
 
     private JTabbedPane userTabs() {
@@ -222,21 +284,22 @@ public final class ParkingApp {
     private JTabbedPane adminTabs() {
         JTabbedPane tabs = new JTabbedPane();
         Grid zones = new Grid("구역", "전체", "사용 중", "빈 면");
-        Grid spots = new Grid("구역", "주차 면", "상태");
+        JPanel parkingMap = new JPanel();
+        parkingMap.setLayout(new BoxLayout(parkingMap, BoxLayout.Y_AXIS));
         JButton refresh = button("현황 조회", () -> run(api::zones, result -> {
             zones.clear();
-            spots.clear();
+            parkingMap.removeAll();
             for (Zone zone : result) {
                 zones.add(zone.zoneType(), zone.capacity(), zone.occupied(), zone.available());
-                for (Spot spot : zone.spots()) {
-                    spots.add(zone.zoneType(), spot.spotId(), spot.occupied() ? "사용 중" : "빈 면");
-                }
+                parkingMap.add(zoneTiles(zone));
             }
+            parkingMap.revalidate();
+            parkingMap.repaint();
             if (result.isEmpty()) {
                 message("등록된 구역이 없습니다.", false);
             }
         }, "구역 현황을 갱신했습니다."));
-        tabs.addTab("구역 현황", panel(row(refresh), split(zones, spots)));
+        tabs.addTab("구역 현황", panel(row(refresh), split(zones.scroll, new JScrollPane(parkingMap))));
 
         Grid active = new Grid("차량 번호", "차종", "주차 면", "입차 시각 (KST)", "기록 ID");
         JTextField partial = new JTextField(11);
@@ -286,12 +349,14 @@ public final class ParkingApp {
         });
         tabs.addTab("이용 내역", panel(row(label("시작일", fromField), fromField,
                 label("종료일", toField), toField, label("차량 번호", historyPlate), historyPlate, load),
-                split(history, totals)));
+                split(history.scroll, totals.scroll)));
         return tabs;
     }
 
     private JButton button(String name, Runnable action) {
         JButton button = new JButton(name);
+        button.setBackground(ACCENT);
+        button.setForeground(NAVY);
         button.addActionListener(event -> {
             try {
                 action.run();
@@ -341,11 +406,13 @@ public final class ParkingApp {
 
     private void message(String text, boolean error) {
         status.setForeground(error ? ERROR : INK);
+        status.setBackground(error ? new Color(73, 37, 52) : SURFACE);
         status.setText(text);
     }
 
     private static JPanel row(JComponent... components) {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
+        panel.setOpaque(false);
         for (JComponent component : components) {
             panel.add(component);
         }
@@ -359,7 +426,8 @@ public final class ParkingApp {
     }
 
     private static JPanel panel(JComponent form, JComponent results) {
-        JPanel panel = new JPanel(new BorderLayout(0, 8));
+        JPanel panel = new JPanel(new BorderLayout(0, 12));
+        panel.setBackground(BACKGROUND);
         panel.setBorder(new EmptyBorder(10, 12, 12, 12));
         panel.add(form, BorderLayout.NORTH);
         panel.add(results, BorderLayout.CENTER);
@@ -379,8 +447,27 @@ public final class ParkingApp {
         area.setCaretPosition(0);
     }
 
-    private static JSplitPane split(Grid top, Grid bottom) {
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, top.scroll, bottom.scroll);
+    private static JPanel zoneTiles(Zone zone) {
+        JPanel group = new JPanel(new BorderLayout(0, 8));
+        group.setBorder(new EmptyBorder(10, 12, 10, 12));
+        group.add(new JLabel(zone.zoneType().toString()), BorderLayout.NORTH);
+        JPanel tiles = new JPanel(new GridLayout(0, 5, 8, 8));
+        for (Spot spot : zone.spots()) {
+            JLabel tile = new JLabel(spot.spotId() + (spot.occupied() ? " · 사용 중" : " · 빈 면"),
+                    SwingConstants.CENTER);
+            tile.setBorder(new EmptyBorder(8, 5, 8, 5));
+            tile.setOpaque(true);
+            tile.setForeground(spot.occupied() ? INK : new Color(167, 240, 214));
+            tile.setBackground(spot.occupied() ? SURFACE : new Color(25, 65, 58));
+            tiles.add(tile);
+        }
+        group.add(tiles, BorderLayout.CENTER);
+        group.setMaximumSize(new Dimension(Integer.MAX_VALUE, group.getPreferredSize().height));
+        return group;
+    }
+
+    private static JSplitPane split(JComponent top, JComponent bottom) {
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, top, bottom);
         split.setResizeWeight(0.6);
         return split;
     }
