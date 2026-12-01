@@ -4,6 +4,12 @@
 
 [프로젝트 제안서](PROJECT_PROPOSAL.md) · [작업 명세서](SOFTWARE_REQUIREMENTS_SPECIFICATION.md) · [작업 명세서 이슈 #3](https://github.com/SWPJTeam/SW_project/issues/3)
 
+## Windows 테스트용 실행 파일
+
+[Windows test build](https://github.com/SWPJTeam/SW_project/actions/workflows/windows-test-build.yml)의 성공한 실행에서 **ParkingManager-windows-x64** 아티팩트를 다운로드합니다. 압축을 모두 푼 뒤 같은 폴더에서 `ParkingBackend.exe`를 먼저 실행하고 `ParkingManager.exe`를 엽니다. 테스트 중에는 서버 창을 열어 두세요. Java 런타임이 포함되어 별도로 Java를 설치할 필요가 없습니다.
+
+테스트 빌드에서는 입·출차, 출차 시 영수증 표시 및 구역별 주차 대수를 확인할 수 있습니다. 아래의 작업 명세서 모드에서 사용하는 나머지 기능은 해당 API와 연결해야 합니다.
+
 ## 백엔드와 프론트엔드 실행
 
 JDK 21, Maven 3.9 이상, 그래픽 데스크톱 환경이 필요합니다. 저장소 루트의 첫 번째 터미널에서 백엔드를 실행합니다.
