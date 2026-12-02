@@ -1,29 +1,30 @@
 package parking.backend;
 
-//서버 관련
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-//서버 관련 끝
 
-import java.io.IOException; // 네트워크 통신 중에 오류 뜰 때 처리하는거
-import java.io.OutputStream; // 데이터 전송
-import java.net.InetSocketAddress; // 서버 IP포트 주소 지정을 위해 사용
-import java.nio.charset.StandardCharsets; // UTF-8로 해야 문자 안깨짐
-import java.time.Instant; //차량 입차 시간이랑 출차 시간 기록하고 계산하기 위해 사용
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap; // 주차중인 차량 보관 조회
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ParkingStoreAndServer {
 
+    private static final double EV_DISCOUNT_RATE = 0.50;
+    private static final long TRUNCATE_UNIT_WON = 100L;
+
     public static class Ticket {
-        //입차 시간이랑 요금 때문에 final 사용 
-    	public final String plateNumber; // 번호판
-        public final VehicleType vehicleType; // CAR, TRUCK, BUS 이런거 구분
-        public final ZoneType zoneType; // 주차 구역 종류
-        public final Instant entryTime; // 입차 시간 저장
+        public final String plateNumber;
+        public final VehicleType vehicleType;
+        public final ZoneType zoneType;
+        public final Instant entryTime;
 
         public Ticket(String plateNumber, VehicleType vehicleType, ZoneType zoneType, Instant entryTime) {
             this.plateNumber = plateNumber;
@@ -33,17 +34,15 @@ public class ParkingStoreAndServer {
         }
     }
 
-    // 영수증
     public static class Receipt {
         public final String plateNumber;
-        public final VehicleType vehicleType; // 차종에 따른 할인
+        public final VehicleType vehicleType;
         public final ZoneType zoneType;
         public final DiscountKind discountKind;
         public final long seconds;
         public final long fee;
         public final Instant exitTime;
 
-        // check out 처리되면 history 목록에 보관
         public Receipt(String plateNumber, VehicleType vehicleType, ZoneType zoneType,
                        DiscountKind discountKind, long seconds, long fee, Instant exitTime) {
             this.plateNumber = plateNumber;
@@ -56,46 +55,48 @@ public class ParkingStoreAndServer {
         }
     }
 
-    private final Map<String, Ticket> activeTickets = new ConcurrentHashMap<>(); // (번호판을 키로 티켓)을 값으로
-    private final List<Receipt> history = new ArrayList<>(); // 출차 차량 목록 나중에 조회할 때 사용하기 위해서
+    private final Map<String, Ticket> activeTickets = new ConcurrentHashMap<>();
+    private final List<Receipt> history = new ArrayList<>();
 
-    // activeTickets에 같은 번호판을 가진 차량이 있으면 IllegalStateException을 던져서 막는다
-    public Ticket checkIn(String plateNumber, VehicleType type) { //  
-        if (activeTickets.containsKey(plateNumber)) {
-            throw new IllegalStateException("이미 입차 중인 차량입니다: " + plateNumber); // 던지기
+    public Ticket checkIn(String plateNumber, VehicleType type) {
+        String normalizedPlate = normalizePlate(plateNumber);
+        if (type == null) {
+            throw new IllegalArgumentException("차량 종류(type)는 비어 있을 수 없습니다.");
         }
-        Vehicle vehicle = createVehicle(plateNumber, type);
-        Ticket ticket = new Ticket(plateNumber, type, vehicle.targetZone(), Instant.now());
-        activeTickets.put(plateNumber, ticket);
+        if (activeTickets.containsKey(normalizedPlate)) {
+            throw new IllegalStateException("이미 입차 중인 차량입니다: " + normalizedPlate);
+        }
+
+        Vehicle vehicle = createVehicle(normalizedPlate, type);
+        Ticket ticket = new Ticket(normalizedPlate, type, vehicle.targetZone(), Instant.now());
+        activeTickets.put(normalizedPlate, ticket);
         return ticket;
     }
 
-    // 출차경우임: 
     public Receipt checkOut(String plateNumber, DiscountKind discountKind) {
-        Ticket ticket = activeTickets.remove(plateNumber); // 차량 꺼내기
-        //예외처리
+        String normalizedPlate = normalizePlate(plateNumber);
+        DiscountKind resolvedDiscount = (discountKind == null) ? DiscountKind.NONE : discountKind;
+
+        Ticket ticket = activeTickets.remove(normalizedPlate);
         if (ticket == null) {
-            throw new IllegalArgumentException("입차 기록이 없는 차량입니다: " + plateNumber);
+            throw new IllegalArgumentException("입차 기록이 없는 차량입니다: " + normalizedPlate);
         }
-        Instant now = Instant.now(); // 시간 계산
-        // 차량 요금 계산 파트  / 초단위
+
+        Instant now = Instant.now();
         long elapsedSeconds = Math.max(1L, now.getEpochSecond() - ticket.entryTime.getEpochSecond());
 
-        Vehicle vehicle = createVehicle(plateNumber, ticket.vehicleType);
-        long baseFee = vehicle.calcFee(elapsedSeconds); //  기본 요금 계싼
-        long finalFee = applyDiscount(baseFee, discountKind); // 할인
+        Vehicle vehicle = createVehicle(normalizedPlate, ticket.vehicleType);
+        long baseFee = vehicle.calcFee(elapsedSeconds);
+        long finalFee = applyDiscount(baseFee, resolvedDiscount);
 
-        // history에 추가 
         Receipt receipt = new Receipt(
-                plateNumber, ticket.vehicleType, ticket.zoneType,
-                discountKind, elapsedSeconds, finalFee, now
+                normalizedPlate, ticket.vehicleType, ticket.zoneType,
+                resolvedDiscount, elapsedSeconds, finalFee, now
         );
         history.add(receipt);
         return receipt;
     }
 
-    // 구역별 주차 현황 집계 부분
-    // activeTickets를 돌면서 zoneType에 해당하는 카운트를 하나씩 올림
     public Map<String, Integer> zoneSummary() {
         Map<String, Integer> counts = new HashMap<>();
         for (ZoneType zone : ZoneType.values()) {
@@ -107,28 +108,46 @@ public class ParkingStoreAndServer {
         return counts;
     }
 
-    // 복사본 만들어서 외부 접근 막기(코드 수정 막기) ;; 굳이 할 필요는 없는 기능?
     public List<Receipt> getHistory() {
         return new ArrayList<>(history);
     }
 
-    // 할인 적용
+    // 원주 감면 원칙: 감면율이 가장 높은 사유 1개만 적용, 감면액 100원 미만 절사
     private long applyDiscount(long baseFee, DiscountKind discountKind) {
-        return switch (discountKind) {
-            case NONE -> baseFee; // 할인 없이 baseFee 그대로 반환
-            case PASS -> 0L; // 정기권으로 무료 처리
-            case EV -> Math.round(baseFee * 0.5); // 전기차 할인으로 절반 가격 할인 (추가 논의 필요)
+        if (baseFee <= 0L) {
+            return 0L;
+        }
+        DiscountKind effective = (discountKind == null) ? DiscountKind.NONE : discountKind;
+
+        return switch (effective) {
+            case NONE -> baseFee;
+            case PASS -> 0L;
+            case EV -> {
+                double maxDiscountRate = EV_DISCOUNT_RATE;
+                long rawDiscount = (long) Math.floor(baseFee * maxDiscountRate);
+                long truncatedDiscount = (rawDiscount / TRUNCATE_UNIT_WON) * TRUNCATE_UNIT_WON;
+                yield Math.max(0L, baseFee - truncatedDiscount);
+            }
         };
     }
 
-    // 차종마다 달리지는 배정구역(targetZone())이나 요금 계산할 때 Vehicle 하위 클래스에 연결고리 역할
     private Vehicle createVehicle(String plateNumber, VehicleType type) {
+        if (type == null) {
+            throw new IllegalArgumentException("지원하지 않는 차량 종류입니다: null");
+        }
         return switch (type) {
             case CAR -> new PassengerCar(plateNumber);
             case TRUCK -> new HeavyTruck(plateNumber);
             case BUS -> new Bus(plateNumber);
             case EV -> new ElectricVehicle(plateNumber);
         };
+    }
+
+    private static String normalizePlate(String plateNumber) {
+        if (plateNumber == null || plateNumber.isBlank()) {
+            throw new IllegalArgumentException("차량 번호는 비어 있을 수 없습니다.");
+        }
+        return plateNumber.trim();
     }
 
     public void startServer(int port) throws IOException {
@@ -145,13 +164,13 @@ public class ParkingStoreAndServer {
         });
         server.createContext("/api/checkin", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
-            String plate = params.getOrDefault("plate", "00가0000");
-            VehicleType type = parseType(params.get("type"));
+            String plate = params.get("plate");
             try {
+                VehicleType type = parseType(params.get("type"));
                 Ticket t = checkIn(plate, type);
                 String json = String.format(
                         "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"entryTime\":\"%s\"}",
-                        t.plateNumber, t.vehicleType, t.zoneType, t.entryTime
+                        escape(t.plateNumber), t.vehicleType, t.zoneType, t.entryTime
                 );
                 sendJson(exchange, 200, json);
             } catch (Exception e) {
@@ -160,13 +179,13 @@ public class ParkingStoreAndServer {
         });
         server.createContext("/api/checkout", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
-            String plate = params.getOrDefault("plate", "00가0000");
-            DiscountKind discount = parseDiscount(params.get("discount"));
+            String plate = params.get("plate");
             try {
+                DiscountKind discount = parseDiscount(params.get("discount"));
                 Receipt r = checkOut(plate, discount);
                 String json = String.format(
                         "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"discount\":\"%s\",\"seconds\":%d,\"fee\":%d}",
-                        r.plateNumber, r.vehicleType, r.zoneType, r.discountKind, r.seconds, r.fee
+                        escape(r.plateNumber), r.vehicleType, r.zoneType, r.discountKind, r.seconds, r.fee
                 );
                 sendJson(exchange, 200, json);
             } catch (Exception e) {
@@ -180,13 +199,21 @@ public class ParkingStoreAndServer {
     }
 
     private static VehicleType parseType(String raw) {
-        if (raw == null) return VehicleType.CAR;
-        return VehicleType.valueOf(raw.toUpperCase());
+        if (raw == null || raw.isBlank()) return VehicleType.CAR;
+        try {
+            return VehicleType.valueOf(raw.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("알 수 없는 차량 종류입니다: " + raw);
+        }
     }
 
     private static DiscountKind parseDiscount(String raw) {
-        if (raw == null) return DiscountKind.NONE;
-        return DiscountKind.valueOf(raw.toUpperCase());
+        if (raw == null || raw.isBlank()) return DiscountKind.NONE;
+        try {
+            return DiscountKind.valueOf(raw.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("알 수 없는 할인 구분입니다: " + raw);
+        }
     }
 
     private static Map<String, String> parseQuery(String rawQuery) {
@@ -195,7 +222,9 @@ public class ParkingStoreAndServer {
         for (String pair : rawQuery.split("&")) {
             String[] kv = pair.split("=", 2);
             if (kv.length == 2) {
-                map.put(kv[0], kv[1]);
+                String key = URLDecoder.decode(kv[0], StandardCharsets.UTF_8);
+                String val = URLDecoder.decode(kv[1], StandardCharsets.UTF_8);
+                map.put(key, val);
             }
         }
         return map;
@@ -210,10 +239,8 @@ public class ParkingStoreAndServer {
         }
     }
 
-    // " 이거 섞이면 문자열 구조가 깨지는 경우 발생 -> 구글에 검색했는데 이런 경우가 생길 수 있다고 함
-    // text == null 일때를 대비해서 빈 문자열 "" 돌려주기 때문에 NullPoint예외 회피 가능
     private static String escape(String text) {
-        return text == null ? "" : text.replace("\"", "\\\"");
+        return text == null ? "" : text.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     public static void main(String[] args) throws IOException {
