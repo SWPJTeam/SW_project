@@ -10,10 +10,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 public class ParkingStoreAndServer {
 
@@ -55,10 +57,14 @@ public class ParkingStoreAndServer {
         }
     }
 
-    private final Map<String, Ticket> activeTickets = new ConcurrentHashMap<>();
+    private final Map<String, Ticket> activeTickets = new HashMap<>();
+    private final Map<ZoneType, Integer> capacities = Map.of(
+            ZoneType.GENERAL, capacity("PARKING_CAPACITY_GENERAL", 20),
+            ZoneType.LARGE, capacity("PARKING_CAPACITY_LARGE", 6),
+            ZoneType.EV_CHARGING, capacity("PARKING_CAPACITY_EV", 4));
     private final List<Receipt> history = new ArrayList<>();
 
-    public Ticket checkIn(String plateNumber, VehicleType type) {
+    public synchronized Ticket checkIn(String plateNumber, VehicleType type) {
         String normalizedPlate = normalizePlate(plateNumber);
         if (type == null) {
             throw new IllegalArgumentException("차량 종류(type)는 비어 있을 수 없습니다.");
@@ -68,12 +74,17 @@ public class ParkingStoreAndServer {
         }
 
         Vehicle vehicle = createVehicle(normalizedPlate, type);
-        Ticket ticket = new Ticket(normalizedPlate, type, vehicle.targetZone(), Instant.now());
+        ZoneType zone = vehicle.targetZone();
+        long occupied = activeTickets.values().stream().filter(ticket -> ticket.zoneType == zone).count();
+        if (occupied >= capacities.get(zone)) {
+            throw new IllegalStateException("해당 구역에 빈 주차 면이 없습니다: " + zone);
+        }
+        Ticket ticket = new Ticket(normalizedPlate, type, zone, Instant.now());
         activeTickets.put(normalizedPlate, ticket);
         return ticket;
     }
 
-    public Receipt checkOut(String plateNumber, DiscountKind discountKind) {
+    public synchronized Receipt checkOut(String plateNumber, DiscountKind discountKind) {
         String normalizedPlate = normalizePlate(plateNumber);
         DiscountKind resolvedDiscount = (discountKind == null) ? DiscountKind.NONE : discountKind;
 
@@ -97,7 +108,7 @@ public class ParkingStoreAndServer {
         return receipt;
     }
 
-    public Map<String, Integer> zoneSummary() {
+    public synchronized Map<String, Integer> zoneSummary() {
         Map<String, Integer> counts = new HashMap<>();
         for (ZoneType zone : ZoneType.values()) {
             counts.put(zone.name(), 0);
@@ -108,8 +119,36 @@ public class ParkingStoreAndServer {
         return counts;
     }
 
-    public List<Receipt> getHistory() {
+    public synchronized List<Receipt> getHistory() {
         return new ArrayList<>(history);
+    }
+
+    private synchronized List<Ticket> findActiveTickets(String plateContains) {
+        String query = searchablePlate(plateContains);
+        return activeTickets.values().stream()
+                .filter(ticket -> searchablePlate(ticket.plateNumber).contains(query))
+                .sorted(Comparator.comparing(ticket -> ticket.plateNumber))
+                .toList();
+    }
+
+    private static String searchablePlate(String plate) {
+        return plate.replaceAll("(?U)\\s+", "").toUpperCase(Locale.ROOT);
+    }
+
+    private static int capacity(String variable, int fallback) {
+        String value = System.getenv(variable);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            int count = Integer.parseInt(value.trim());
+            if (count >= 0 && count <= Integer.MAX_VALUE / ZoneType.values().length) {
+                return count;
+            }
+        } catch (NumberFormatException ignored) {
+            // Report the specific configuration field below.
+        }
+        throw new IllegalArgumentException(variable + "에는 0 이상의 유효한 주차 면수를 입력해야 합니다.");
     }
 
     // 원주 감면 원칙: 감면율이 가장 높은 사유 1개만 적용, 감면액 100원 미만 절사
@@ -156,11 +195,33 @@ public class ParkingStoreAndServer {
         server.createContext("/api/health", exchange -> sendJson(exchange, 200, "{\"status\":\"ok\"}"));
         server.createContext("/api/zones", exchange -> {
             Map<String, Integer> summary = zoneSummary();
+            int total = summary.values().stream().mapToInt(Integer::intValue).sum();
             String json = String.format(
-                    "{\"GENERAL\":%d,\"LARGE\":%d,\"EV_CHARGING\":%d,\"activeCount\":%d}",
-                    summary.get("GENERAL"), summary.get("LARGE"), summary.get("EV_CHARGING"), activeTickets.size()
+                    """
+                    {"GENERAL":%d,"LARGE":%d,"EV_CHARGING":%d,"activeCount":%d,
+                     "capacity":{"GENERAL":%d,"LARGE":%d,"EV_CHARGING":%d}}
+                    """,
+                    summary.get("GENERAL"), summary.get("LARGE"), summary.get("EV_CHARGING"), total,
+                    capacities.get(ZoneType.GENERAL), capacities.get(ZoneType.LARGE),
+                    capacities.get(ZoneType.EV_CHARGING)
             );
             sendJson(exchange, 200, json);
+        });
+        server.createContext("/api/active-vehicles", exchange -> {
+            if (!"GET".equals(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Allow", "GET");
+                sendJson(exchange, 405, "{\"error\":\"GET 요청만 지원합니다.\"}");
+                return;
+            }
+            try {
+                String filter = parseQuery(exchange.getRequestURI().getRawQuery()).getOrDefault("plateContains", "");
+                String json = findActiveTickets(filter).stream()
+                        .map(ParkingStoreAndServer::ticketJson)
+                        .collect(Collectors.joining(",", "[", "]"));
+                sendJson(exchange, 200, json);
+            } catch (IllegalArgumentException e) {
+                sendJson(exchange, 400, "{\"error\":\"차량 번호 검색 조건을 읽을 수 없습니다.\"}");
+            }
         });
         server.createContext("/api/checkin", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
@@ -168,11 +229,7 @@ public class ParkingStoreAndServer {
             try {
                 VehicleType type = parseType(params.get("type"));
                 Ticket t = checkIn(plate, type);
-                String json = String.format(
-                        "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"entryTime\":\"%s\"}",
-                        escape(t.plateNumber), t.vehicleType, t.zoneType, t.entryTime
-                );
-                sendJson(exchange, 200, json);
+                sendJson(exchange, 200, ticketJson(t));
             } catch (Exception e) {
                 sendJson(exchange, 400, "{\"error\":\"" + escape(e.getMessage()) + "\"}");
             }
@@ -239,8 +296,28 @@ public class ParkingStoreAndServer {
         }
     }
 
+    private static String ticketJson(Ticket ticket) {
+        return String.format(
+                "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"entryTime\":\"%s\"}",
+                escape(ticket.plateNumber), ticket.vehicleType, ticket.zoneType, ticket.entryTime
+        );
+    }
+
     private static String escape(String text) {
-        return text == null ? "" : text.replace("\\", "\\\\").replace("\"", "\\\"");
+        if (text == null) {
+            return "";
+        }
+        StringBuilder escaped = new StringBuilder();
+        for (char character : text.toCharArray()) {
+            if (character == '"' || character == '\\') {
+                escaped.append('\\').append(character);
+            } else if (character < 0x20) {
+                escaped.append(String.format("\\u%04x", (int) character));
+            } else {
+                escaped.append(character);
+            }
+        }
+        return escaped.toString();
     }
 
     public static void main(String[] args) throws IOException {

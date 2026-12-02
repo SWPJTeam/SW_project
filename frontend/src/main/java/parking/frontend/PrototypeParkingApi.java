@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -42,6 +43,12 @@ final class PrototypeParkingApi {
         return http.prototypeRequest("/api/zones", Map.of(), false, ZoneCounts.class);
     }
 
+    List<Ticket> activeVehicles(String plateContains) throws IOException, InterruptedException {
+        Ticket[] tickets = http.prototypeRequest("/api/active-vehicles", Map.of("plateContains", plateContains),
+                false, Ticket[].class);
+        return List.of(tickets);
+    }
+
     static String displayText(String text) {
         // Older servers echo the raw percent-encoded plate. Decode only its escaped bytes for display.
         return ESCAPED_PLATE_TEXT.matcher(text).replaceAll(match -> Matcher.quoteReplacement(
@@ -57,5 +64,13 @@ final class PrototypeParkingApi {
     record ZoneCounts(@JsonProperty(value = "GENERAL", required = true) int general,
                       @JsonProperty(value = "LARGE", required = true) int large,
                       @JsonProperty(value = "EV_CHARGING", required = true) int evCharging,
-                      @JsonProperty(required = true) int activeCount) {}
+                      @JsonProperty(required = true) int activeCount, Capacities capacity) {}
+
+    record Capacities(@JsonProperty(value = "GENERAL", required = true) int general,
+                      @JsonProperty(value = "LARGE", required = true) int large,
+                      @JsonProperty(value = "EV_CHARGING", required = true) int evCharging) {
+        int total() {
+            return general + large + evCharging;
+        }
+    }
 }

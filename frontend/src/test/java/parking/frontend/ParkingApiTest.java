@@ -13,6 +13,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.stream.Collectors;
@@ -161,9 +162,13 @@ class ParkingApiTest {
         request("POST", "/api/checkin");
 
         response = new Response(200, """
-                {"GENERAL":0,"LARGE":0,"EV_CHARGING":1,"activeCount":1}
+                {"GENERAL":0,"LARGE":0,"EV_CHARGING":1,"activeCount":1,
+                 "capacity":{"GENERAL":20,"LARGE":6,"EV_CHARGING":4}}
                 """);
-        assertEquals(1, prototype.zones().evCharging());
+        var zones = prototype.zones();
+        assertEquals(1, zones.evCharging());
+        assertEquals(4, zones.capacity().evCharging());
+        assertEquals(30, zones.capacity().total());
         request("GET", "/api/zones");
 
         response = new Response(200, """
@@ -172,6 +177,22 @@ class ParkingApiTest {
         assertEquals(1000, prototype.exit("12가3456").fee());
         assertEquals(Map.of("plate", "12가3456", "discount", "NONE"),
                 query(request("POST", "/api/checkout").uri()));
+    }
+
+    @Test
+    void currentBackendSearchReturnsAllPartialMatchesWithoutRequiringFullPlate() throws Exception {
+        PrototypeParkingApi prototype = new PrototypeParkingApi(api);
+        response = new Response(200, """
+                [{"plate":"12가3456","type":"EV","zone":"EV_CHARGING","entryTime":"2026-12-02T00:00:00Z"},
+                 {"plate":"34나3456","type":"CAR","zone":"GENERAL","entryTime":"2026-12-02T00:00:00Z"}]
+                """);
+        assertEquals(List.of("12가3456", "34나3456"),
+                prototype.activeVehicles("3456").stream().map(PrototypeParkingApi.Ticket::plate).toList());
+        assertEquals(Map.of("plateContains", "3456"), query(request("GET", "/api/active-vehicles").uri()));
+
+        response = new Response(200, "[]");
+        assertTrue(prototype.activeVehicles("가7").isEmpty());
+        assertEquals(Map.of("plateContains", "가7"), query(request("GET", "/api/active-vehicles").uri()));
     }
 
     private Request request(String method, String path) {
