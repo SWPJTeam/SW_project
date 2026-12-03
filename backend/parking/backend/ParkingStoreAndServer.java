@@ -10,6 +10,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,7 +59,7 @@ public class ParkingStoreAndServer {
     private final Map<String, Ticket> activeTickets = new ConcurrentHashMap<>();
     private final List<Receipt> history = new ArrayList<>();
 
-    public Ticket checkIn(String plateNumber, VehicleType type) {
+    public synchronized Ticket checkIn(String plateNumber, VehicleType type) {
         String normalizedPlate = normalizePlate(plateNumber);
         if (type == null) {
             throw new IllegalArgumentException("차량 종류(type)는 비어 있을 수 없습니다.");
@@ -73,7 +74,7 @@ public class ParkingStoreAndServer {
         return ticket;
     }
 
-    public Receipt checkOut(String plateNumber, DiscountKind discountKind) {
+    public synchronized Receipt checkOut(String plateNumber, DiscountKind discountKind) {
         String normalizedPlate = normalizePlate(plateNumber);
         DiscountKind resolvedDiscount = (discountKind == null) ? DiscountKind.NONE : discountKind;
 
@@ -97,7 +98,7 @@ public class ParkingStoreAndServer {
         return receipt;
     }
 
-    public Map<String, Integer> zoneSummary() {
+    public synchronized Map<String, Integer> zoneSummary() {
         Map<String, Integer> counts = new HashMap<>();
         for (ZoneType zone : ZoneType.values()) {
             counts.put(zone.name(), 0);
@@ -108,7 +109,19 @@ public class ParkingStoreAndServer {
         return counts;
     }
 
-    public List<Receipt> getHistory() {
+    public synchronized List<Ticket> getActiveTickets(String query) {
+        String q = (query == null) ? "" : query.trim().toLowerCase();
+        List<Ticket> list = new ArrayList<>();
+        for (Ticket t : activeTickets.values()) {
+            if (q.isEmpty() || t.plateNumber.toLowerCase().contains(q)) {
+                list.add(t);
+            }
+        }
+        list.sort(Comparator.comparing(t -> t.entryTime));
+        return list;
+    }
+
+    public synchronized List<Receipt> getHistory() {
         return new ArrayList<>(history);
     }
 
@@ -153,8 +166,19 @@ public class ParkingStoreAndServer {
     public void startServer(int port) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
 
-        server.createContext("/api/health", exchange -> sendJson(exchange, 200, "{\"status\":\"ok\"}"));
+        server.createContext("/api/health", exchange -> {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
+                return;
+            }
+            sendJson(exchange, 200, "{\"status\":\"ok\"}");
+        });
+
         server.createContext("/api/zones", exchange -> {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
+                return;
+            }
             Map<String, Integer> summary = zoneSummary();
             String json = String.format(
                     "{\"GENERAL\":%d,\"LARGE\":%d,\"EV_CHARGING\":%d,\"activeCount\":%d}",
@@ -162,6 +186,27 @@ public class ParkingStoreAndServer {
             );
             sendJson(exchange, 200, json);
         });
+
+        server.createContext("/api/vehicles", exchange -> {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
+                return;
+            }
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            List<Ticket> tickets = getActiveTickets(params.get("q"));
+            StringBuilder sb = new StringBuilder("{\"vehicles\":[");
+            for (int i = 0; i < tickets.size(); i++) {
+                Ticket t = tickets.get(i);
+                if (i > 0) sb.append(",");
+                sb.append(String.format(
+                        "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"entryTime\":\"%s\"}",
+                        escape(t.plateNumber), t.vehicleType, t.zoneType, t.entryTime
+                ));
+            }
+            sb.append("],\"count\":").append(tickets.size()).append("}");
+            sendJson(exchange, 200, sb.toString());
+        });
+
         server.createContext("/api/checkin", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
             String plate = params.get("plate");
@@ -177,6 +222,7 @@ public class ParkingStoreAndServer {
                 sendJson(exchange, 400, "{\"error\":\"" + escape(e.getMessage()) + "\"}");
             }
         });
+
         server.createContext("/api/checkout", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
             String plate = params.get("plate");
