@@ -162,27 +162,47 @@ public final class ParkingApp {
         return card;
     }
 
-    private JPanel prototypeAdmin(PrototypeParkingApi connected) {
-        JLabel general = valueLabel();
-        JLabel large = valueLabel();
-        JLabel ev = valueLabel();
-        JLabel total = valueLabel();
+    private JTabbedPane prototypeAdmin(PrototypeParkingApi connected) {
+        JTabbedPane tabs = new JTabbedPane();
+        OccupancyGauge general = new OccupancyGauge("일반 차량");
+        OccupancyGauge large = new OccupancyGauge("화물차·버스");
+        OccupancyGauge ev = new OccupancyGauge("전기차 충전");
+        OccupancyGauge total = new OccupancyGauge("전체 주차 중");
         JPanel counts = new JPanel(new GridLayout(1, 4, 12, 0));
         counts.setOpaque(false);
-        addCount(counts, "일반 차량", general);
-        addCount(counts, "화물차·버스", large);
-        addCount(counts, "전기차 충전", ev);
-        addCount(counts, "전체 주차 중", total);
+        counts.add(general.card);
+        counts.add(large.card);
+        counts.add(ev.card);
+        counts.add(total.card);
         JButton refresh = button("현황 조회", () -> run(connected::zones, summary -> {
-            general.setText(summary.general() + "대");
-            large.setText(summary.large() + "대");
-            ev.setText(summary.evCharging() + "대");
-            total.setText(summary.activeCount() + "대");
+            var capacity = summary.capacity();
+            general.update(summary.general(), capacity == null ? null : capacity.general());
+            large.update(summary.large(), capacity == null ? null : capacity.large());
+            ev.update(summary.evCharging(), capacity == null ? null : capacity.evCharging());
+            total.update(summary.activeCount(), capacity == null ? null : capacity.total());
         }, "구역별 주차 대수를 조회했습니다."));
         JPanel result = new JPanel(new BorderLayout());
         result.setOpaque(false);
         result.add(counts, BorderLayout.NORTH);
-        return panel(row(refresh, new JLabel("면별 상태·차량 검색·이용 내역은 API 연동 준비 중입니다.")), result);
+        tabs.addTab("구역 현황", panel(row(refresh), result));
+
+        Grid vehicles = new Grid("차량 번호", "차종", "구역", "입차 시각 (KST)");
+        JTextField partial = new JTextField(14);
+        JButton search = button("차량 검색", () -> {
+            String plate = Input.plate(partial.getText(), true);
+            vehicles.clear();
+            run(() -> connected.activeVehicles(plate), tickets -> {
+                for (var ticket : tickets) {
+                    vehicles.add(PrototypeParkingApi.displayText(ticket.plate()), ticket.type(),
+                            ticket.zone(), time(ticket.entryTime()));
+                }
+                message(tickets.isEmpty() ? "조건에 맞는 주차 차량이 없습니다."
+                        : "주차 차량 " + tickets.size() + "대를 찾았습니다.", false);
+            }, "주차 차량을 조회했습니다.");
+        });
+        partial.addActionListener(event -> search.doClick());
+        tabs.addTab("주차 차량", panel(row(label("차량 번호 일부", partial), partial, search), vehicles.scroll));
+        return tabs;
     }
 
     private static JPanel card() {
@@ -192,18 +212,32 @@ public final class ParkingApp {
         return card;
     }
 
-    private static JLabel valueLabel() {
-        JLabel label = new JLabel("미조회");
-        label.setFont(label.getFont().deriveFont(Font.BOLD, 23f));
-        label.setForeground(ACCENT);
-        return label;
-    }
+    private static final class OccupancyGauge {
+        private final JPanel card = card();
+        private final JProgressBar bar = new JProgressBar(0, 100);
 
-    private static void addCount(JPanel counts, String title, JLabel value) {
-        JPanel card = card();
-        card.add(new JLabel(title));
-        card.add(value);
-        counts.add(card);
+        OccupancyGauge(String title) {
+            card.add(new JLabel(title));
+            bar.setStringPainted(true);
+            bar.setForeground(ACCENT);
+            bar.setString("미조회");
+            bar.getAccessibleContext().setAccessibleName(title + " 주차 사용률");
+            card.add(bar);
+        }
+
+        void update(int occupied, Integer capacity) {
+            if (capacity == null) {
+                bar.setValue(0);
+                bar.setString(occupied + "대 · 정원 미제공");
+            } else if (capacity == 0) {
+                bar.setValue(0);
+                bar.setString(occupied + "/0대 · 미운영");
+            } else {
+                long percent = (long) occupied * 100 / capacity;
+                bar.setValue((int) Math.min(percent, 100));
+                bar.setString(occupied + "/" + capacity + "대 · " + percent + "%");
+            }
+        }
     }
 
     private JTabbedPane userTabs() {
@@ -286,20 +320,38 @@ public final class ParkingApp {
         Grid zones = new Grid("구역", "전체", "사용 중", "빈 면");
         JPanel parkingMap = new JPanel();
         parkingMap.setLayout(new BoxLayout(parkingMap, BoxLayout.Y_AXIS));
+        JPanel gauges = new JPanel(new GridLayout(1, 0, 12, 0));
+        gauges.setOpaque(false);
+        JPanel zoneSummary = new JPanel(new BorderLayout(0, 8));
+        zoneSummary.setOpaque(false);
+        zoneSummary.add(gauges, BorderLayout.NORTH);
+        zoneSummary.add(zones.scroll, BorderLayout.CENTER);
         JButton refresh = button("현황 조회", () -> run(api::zones, result -> {
             zones.clear();
+            gauges.removeAll();
             parkingMap.removeAll();
+            if (!result.isEmpty()) {
+                OccupancyGauge overall = new OccupancyGauge("전체 주차 중");
+                overall.update(result.stream().mapToInt(Zone::occupied).sum(),
+                        result.stream().mapToInt(Zone::capacity).sum());
+                gauges.add(overall.card);
+            }
             for (Zone zone : result) {
                 zones.add(zone.zoneType(), zone.capacity(), zone.occupied(), zone.available());
+                OccupancyGauge gauge = new OccupancyGauge(zone.zoneType().toString());
+                gauge.update(zone.occupied(), zone.capacity());
+                gauges.add(gauge.card);
                 parkingMap.add(zoneTiles(zone));
             }
+            gauges.revalidate();
+            gauges.repaint();
             parkingMap.revalidate();
             parkingMap.repaint();
             if (result.isEmpty()) {
                 message("등록된 구역이 없습니다.", false);
             }
         }, "구역 현황을 갱신했습니다."));
-        tabs.addTab("구역 현황", panel(row(refresh), split(zones.scroll, new JScrollPane(parkingMap))));
+        tabs.addTab("구역 현황", panel(row(refresh), split(zoneSummary, new JScrollPane(parkingMap))));
 
         Grid active = new Grid("차량 번호", "차종", "주차 면", "입차 시각 (KST)", "기록 ID");
         JTextField partial = new JTextField(11);
@@ -317,6 +369,7 @@ public final class ParkingApp {
                 }
             }, "주차 차량을 조회했습니다.");
         });
+        partial.addActionListener(event -> search.doClick());
         tabs.addTab("주차 차량", panel(row(label("차량 번호 일부", partial), partial,
                 label("최소 주차 시간(분)", minimum), minimum, search), active.scroll));
 
