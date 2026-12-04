@@ -20,6 +20,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -39,7 +41,7 @@ public final class ParkingApp {
 
     private final ParkingApi api;
     private final JLabel status = new JLabel("메뉴에서 작업을 선택하세요.");
-    private final List<JButton> buttons = new ArrayList<>();
+    private final List<AbstractButton> buttons = new ArrayList<>();
 
     private ParkingApp(ParkingApi api) {
         this.api = api;
@@ -129,61 +131,134 @@ public final class ParkingApp {
                         ticket.type(), ticket.zone(), time(ticket.entryTime())));
             }, "입차를 등록했습니다.");
         });
-        JButton exit = button("출차 정산", () -> {
-            String plate = Input.plate(exitPlate.getText(), false);
-            run(() -> connected.exit(plate), receipt -> showText(result, """
-                    주차 영수증
+        JButton exit = button("출차 차량 찾기", () -> findCheckoutVehicle(exitPlate, query ->
+                connected.activeVehicles(query).stream()
+                        .map(ticket -> new CheckoutCandidate(PrototypeParkingApi.displayText(ticket.plate()),
+                                ticket.type(), ticket.zone().toString()))
+                        .toList(), plate -> run(() -> connected.exit(plate),
+                        receipt -> showText(result, """
+                                주차 영수증
 
-                    차량 번호   %s
-                    차종        %s
-                    주차 구역   %s
-                    주차 시간   %d분 %d초
-                    최종 요금   %s
-                    """.formatted(PrototypeParkingApi.displayText(receipt.plate()), receipt.type(),
-                    receipt.zone(), receipt.seconds() / 60, receipt.seconds() % 60, won(receipt.fee()))),
-                    "출차를 정산했습니다.");
-        });
+                                차량 번호   %s
+                                차종        %s
+                                주차 구역   %s
+                                주차 시간   %d분 %d초
+                                최종 요금   %s
+                                """.formatted(PrototypeParkingApi.displayText(receipt.plate()), receipt.type(),
+                                receipt.zone(), receipt.seconds() / 60, receipt.seconds() % 60, won(receipt.fee()))),
+                        "출차를 정산했습니다.")));
         JPanel forms = new JPanel(new GridLayout(1, 2, 14, 0));
-        forms.add(vehicleForm("입차", entryPlate, row(label("차종", vehicleType), vehicleType), entry));
-        forms.add(vehicleForm("출차", exitPlate, new JLabel("현재 서버는 기본 요금으로 정산합니다."), exit));
+        forms.add(vehicleForm("입차", "차량 번호", entryPlate, row(label("차종", vehicleType), vehicleType), entry));
+        forms.add(vehicleForm("출차", "차량 번호 일부", exitPlate, new JLabel("번호의 일부를 입력한 뒤 차량을 선택하세요."), exit));
         showText(result, "차량 번호를 입력하면 이곳에 입차 확인이나 출차 영수증이 표시됩니다.");
         return panel(forms, new JScrollPane(result));
     }
 
-    private static JPanel vehicleForm(String heading, JTextField plate, JComponent details, JButton submit) {
+    private static JPanel vehicleForm(String heading, String fieldLabel, JTextField plate, JComponent details, JButton submit) {
         JPanel card = card();
         JLabel title = new JLabel(heading);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 19f));
         card.add(title);
-        card.add(row(label("차량 번호", plate), plate));
+        card.add(row(label(fieldLabel, plate), plate));
         card.add(details);
         card.add(row(submit));
         plate.addActionListener(event -> submit.doClick());
         return card;
     }
 
+    private void findCheckoutVehicle(JTextField input, CheckoutSearch search, Consumer<String> settle) {
+        String query = Input.plate(input.getText(), false);
+        run(() -> search.find(query), candidates -> {
+            if (candidates.isEmpty()) {
+                message("출차할 수 있는 일치 차량이 없습니다.", false);
+                return;
+            }
+
+            JList<CheckoutCandidate> list = new JList<>(candidates.toArray(CheckoutCandidate[]::new));
+            list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+            list.setVisibleRowCount(Math.min(8, candidates.size()));
+            list.getAccessibleContext().setAccessibleName("출차할 차량 선택");
+            JButton confirm = new JButton("선택 차량 정산");
+            JButton cancel = new JButton("취소");
+            confirm.setEnabled(false);
+            list.addListSelectionListener(event -> confirm.setEnabled(!list.isSelectionEmpty()));
+
+            JOptionPane pane = new JOptionPane(new JScrollPane(list), JOptionPane.PLAIN_MESSAGE,
+                    JOptionPane.DEFAULT_OPTION, null, new Object[]{confirm, cancel}, cancel);
+            JDialog dialog = pane.createDialog(input, "출차할 차량 선택");
+            confirm.addActionListener(event -> {
+                pane.setValue(confirm);
+                dialog.dispose();
+            });
+            cancel.addActionListener(event -> dialog.dispose());
+            dialog.getRootPane().setDefaultButton(confirm);
+            dialog.setVisible(true);
+            dialog.dispose();
+
+            if (pane.getValue() == confirm) {
+                String plate = list.getSelectedValue().plate();
+                SwingUtilities.invokeLater(() -> settle.accept(plate));
+            } else {
+                message("출차 차량 선택을 취소했습니다.", false);
+            }
+        }, "출차할 차량을 선택하세요.");
+    }
+
+    @FunctionalInterface
+    private interface CheckoutSearch {
+        List<CheckoutCandidate> find(String query) throws IOException, InterruptedException;
+    }
+
+    private record CheckoutCandidate(String plate, VehicleType type, String location) {
+        @Override
+        public String toString() {
+            return plate + "   ·   " + type + "   ·   " + location;
+        }
+    }
+
     private JTabbedPane prototypeAdmin(PrototypeParkingApi connected) {
         JTabbedPane tabs = new JTabbedPane();
-        OccupancyGauge general = new OccupancyGauge("일반 차량");
-        OccupancyGauge large = new OccupancyGauge("화물차·버스");
-        OccupancyGauge ev = new OccupancyGauge("전기차 충전");
-        OccupancyGauge total = new OccupancyGauge("전체 주차 중");
+        OccupancyGauge general = new OccupancyGauge(ZoneType.GENERAL);
+        OccupancyGauge large = new OccupancyGauge(ZoneType.LARGE);
+        OccupancyGauge ev = new OccupancyGauge(ZoneType.EV_CHARGING);
+        OccupancyGauge total = new OccupancyGauge(null);
         JPanel counts = new JPanel(new GridLayout(1, 4, 12, 0));
         counts.setOpaque(false);
-        counts.add(general.card);
-        counts.add(large.card);
-        counts.add(ev.card);
-        counts.add(total.card);
+        Grid zoneVehicles = new Grid("차량 번호", "차종", "구역", "입차 시각 (KST)");
+        JLabel zoneHeading = new JLabel("구역 카드를 누르면 주차 차량이 표시됩니다.");
+        JPanel result = new JPanel(new BorderLayout(0, 12));
+        result.setOpaque(false);
+        JPanel details = new JPanel(new BorderLayout(0, 8));
+        details.setOpaque(false);
+        details.add(zoneHeading, BorderLayout.NORTH);
+        details.add(zoneVehicles.scroll, BorderLayout.CENTER);
+        result.add(counts, BorderLayout.NORTH);
+        result.add(details, BorderLayout.CENTER);
+
+        Consumer<OccupancyGauge> select = gauge -> run(() -> connected.activeVehicles(""), tickets -> {
+            zoneVehicles.clear();
+            int count = 0;
+            for (var ticket : tickets) {
+                if (gauge.zoneType == null || ticket.zone() == gauge.zoneType) {
+                    zoneVehicles.add(PrototypeParkingApi.displayText(ticket.plate()), ticket.type(),
+                            ticket.zone(), time(ticket.entryTime()));
+                    count++;
+                }
+            }
+            zoneHeading.setText(gauge.title + " · " + (count == 0 ? "주차 차량 없음" : count + "대"));
+        }, "선택한 구역의 차량을 조회했습니다.");
+        for (OccupancyGauge gauge : List.of(general, large, ev, total)) {
+            counts.add(gaugeButton(gauge, () -> select.accept(gauge)));
+        }
         JButton refresh = button("현황 조회", () -> run(connected::zones, summary -> {
             var capacity = summary.capacity();
             general.update(summary.general(), capacity == null ? null : capacity.general());
             large.update(summary.large(), capacity == null ? null : capacity.large());
             ev.update(summary.evCharging(), capacity == null ? null : capacity.evCharging());
             total.update(summary.activeCount(), capacity == null ? null : capacity.total());
+            zoneVehicles.clear();
+            zoneHeading.setText("구역 카드를 누르면 주차 차량이 표시됩니다.");
         }, "구역별 주차 대수를 조회했습니다."));
-        JPanel result = new JPanel(new BorderLayout());
-        result.setOpaque(false);
-        result.add(counts, BorderLayout.NORTH);
         tabs.addTab("구역 현황", panel(row(refresh), result));
 
         Grid vehicles = new Grid("차량 번호", "차종", "구역", "입차 시각 (KST)");
@@ -212,11 +287,26 @@ public final class ParkingApp {
         return card;
     }
 
+    private JButton gaugeButton(OccupancyGauge gauge, Runnable action) {
+        JButton button = button("", action);
+        button.getAccessibleContext().setAccessibleName(gauge.title + " 차량 목록");
+        button.setBackground(SURFACE);
+        button.setLayout(new BorderLayout());
+        button.setBorder(BorderFactory.createEmptyBorder());
+        gauge.card.setOpaque(false);
+        button.add(gauge.card, BorderLayout.CENTER);
+        return button;
+    }
+
     private static final class OccupancyGauge {
+        private final ZoneType zoneType;
+        private final String title;
         private final JPanel card = card();
         private final JProgressBar bar = new JProgressBar(0, 100);
 
-        OccupancyGauge(String title) {
+        OccupancyGauge(ZoneType zoneType) {
+            this.zoneType = zoneType;
+            title = zoneType == null ? "전체 주차 중" : zoneType.toString();
             card.add(new JLabel(title));
             bar.setStringPainted(true);
             bar.setForeground(ACCENT);
@@ -269,17 +359,19 @@ public final class ParkingApp {
                         time(session.enteredAt()), session.sessionId()));
             }, "입차를 등록했습니다.");
         });
-        JButton exit = button("출차 정산", () -> {
-            String plate = Input.plate(exitPlate.getText(), false);
-            run(() -> api.exit(plate), settlement -> {
-                receiptId.setText(settlement.session().sessionId());
-                showText(parkingResult, receiptText(settlement));
-            }, "출차를 정산했습니다.");
-        });
+        JButton exit = button("출차 차량 찾기", () -> findCheckoutVehicle(exitPlate, query ->
+                api.active(query, null).stream()
+                        .map(session -> new CheckoutCandidate(session.plateNumber(), session.vehicleType(),
+                                session.spotId()))
+                        .toList(), plate -> run(() -> api.exit(plate), settlement -> {
+                    receiptId.setText(settlement.session().sessionId());
+                    showText(parkingResult, receiptText(settlement));
+                }, "출차를 정산했습니다.")));
+        exitPlate.addActionListener(event -> exit.doClick());
         JPanel parkingForms = new JPanel(new GridLayout(0, 1));
         parkingForms.add(row(label("입차 차량 번호", entryPlate), entryPlate,
                 label("차종", vehicleType), vehicleType, entry));
-        parkingForms.add(row(label("출차 차량 번호", exitPlate), exitPlate, exit));
+        parkingForms.add(row(label("출차 차량 번호 일부", exitPlate), exitPlate, exit));
         tabs.addTab("입·출차", panel(parkingForms, new JScrollPane(parkingResult)));
 
         JTextArea receiptResult = output();
@@ -326,21 +418,37 @@ public final class ParkingApp {
         zoneSummary.setOpaque(false);
         zoneSummary.add(gauges, BorderLayout.NORTH);
         zoneSummary.add(zones.scroll, BorderLayout.CENTER);
+        Grid zoneVehicles = new Grid("차량 번호", "차종", "주차 면", "입차 시각 (KST)");
+        JLabel zoneHeading = new JLabel("구역 카드를 누르면 주차 차량이 표시됩니다.");
+        JPanel vehicleDetail = new JPanel(new BorderLayout(0, 8));
+        vehicleDetail.add(zoneHeading, BorderLayout.NORTH);
+        vehicleDetail.add(zoneVehicles.scroll, BorderLayout.CENTER);
+        JTabbedPane zoneDetail = new JTabbedPane();
+        zoneDetail.addTab("면별 상태", new JScrollPane(parkingMap));
+        zoneDetail.addTab("구역 차량", vehicleDetail);
         JButton refresh = button("현황 조회", () -> run(api::zones, result -> {
             zones.clear();
+            for (java.awt.Component component : gauges.getComponents()) {
+                buttons.remove(component);
+            }
             gauges.removeAll();
             parkingMap.removeAll();
+            zoneVehicles.clear();
+            zoneHeading.setText("구역 카드를 누르면 주차 차량이 표시됩니다.");
             if (!result.isEmpty()) {
-                OccupancyGauge overall = new OccupancyGauge("전체 주차 중");
+                OccupancyGauge overall = new OccupancyGauge(null);
                 overall.update(result.stream().mapToInt(Zone::occupied).sum(),
                         result.stream().mapToInt(Zone::capacity).sum());
-                gauges.add(overall.card);
+                gauges.add(gaugeButton(overall, () ->
+                        loadZoneSessions(overall, null, zoneVehicles, zoneHeading, zoneDetail)));
             }
             for (Zone zone : result) {
                 zones.add(zone.zoneType(), zone.capacity(), zone.occupied(), zone.available());
-                OccupancyGauge gauge = new OccupancyGauge(zone.zoneType().toString());
+                OccupancyGauge gauge = new OccupancyGauge(zone.zoneType());
                 gauge.update(zone.occupied(), zone.capacity());
-                gauges.add(gauge.card);
+                Set<String> spotIds = zone.spots().stream().map(Spot::spotId).collect(Collectors.toSet());
+                gauges.add(gaugeButton(gauge, () ->
+                        loadZoneSessions(gauge, spotIds, zoneVehicles, zoneHeading, zoneDetail)));
                 parkingMap.add(zoneTiles(zone));
             }
             gauges.revalidate();
@@ -351,7 +459,7 @@ public final class ParkingApp {
                 message("등록된 구역이 없습니다.", false);
             }
         }, "구역 현황을 갱신했습니다."));
-        tabs.addTab("구역 현황", panel(row(refresh), split(zoneSummary, new JScrollPane(parkingMap))));
+        tabs.addTab("구역 현황", panel(row(refresh), split(zoneSummary, zoneDetail)));
 
         Grid active = new Grid("차량 번호", "차종", "주차 면", "입차 시각 (KST)", "기록 ID");
         JTextField partial = new JTextField(11);
@@ -404,6 +512,23 @@ public final class ParkingApp {
                 label("종료일", toField), toField, label("차량 번호", historyPlate), historyPlate, load),
                 split(history.scroll, totals.scroll)));
         return tabs;
+    }
+
+    private void loadZoneSessions(OccupancyGauge gauge, Set<String> spotIds, Grid vehicles,
+                                  JLabel heading, JTabbedPane details) {
+        run(() -> api.active("", null), sessions -> {
+            vehicles.clear();
+            int count = 0;
+            for (Session session : sessions) {
+                if (spotIds == null || spotIds.contains(session.spotId())) {
+                    vehicles.add(session.plateNumber(), session.vehicleType(), session.spotId(),
+                            time(session.enteredAt()));
+                    count++;
+                }
+            }
+            heading.setText(gauge.title + " · " + (count == 0 ? "주차 차량 없음" : count + "대"));
+            details.setSelectedIndex(1);
+        }, "선택한 구역의 차량을 조회했습니다.");
     }
 
     private JButton button(String name, Runnable action) {
