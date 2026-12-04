@@ -66,6 +66,26 @@ public class ParkingApiServer {
             sendJson(exchange, 200, sb.toString());
         });
 
+        server.createContext("/api/active-vehicles", exchange -> {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
+                return;
+            }
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            List<ParkingStore.Ticket> tickets = store.getActiveTickets(params.get("plateContains"));
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < tickets.size(); i++) {
+                ParkingStore.Ticket t = tickets.get(i);
+                if (i > 0) sb.append(",");
+                sb.append(String.format(
+                        "{\"plate\":\"%s\",\"type\":\"%s\",\"zone\":\"%s\",\"entryTime\":\"%s\"}",
+                        escape(t.plateNumber), t.vehicleType, t.zoneType, t.entryTime
+                ));
+            }
+            sb.append("]");
+            sendJson(exchange, 200, sb.toString());
+        });
+
         server.createContext("/api/checkin", exchange -> {
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
             String plate = params.get("plate");
