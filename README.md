@@ -15,8 +15,8 @@
 JDK 21, Maven 3.9 이상, 그래픽 데스크톱 환경이 필요합니다. 저장소 루트의 첫 번째 터미널에서 백엔드를 실행합니다.
 
 ```sh
-javac -encoding UTF-8 -d backend/bin backend/parking/backend/Vehicle.java backend/parking/backend/ParkingStoreAndServer.java
-java -cp backend/bin parking.backend.ParkingStoreAndServer
+javac -encoding UTF-8 -d backend/bin backend/parking/backend/*.java
+java -cp backend/bin parking.backend.ParkingBackendMain
 ```
 
 두 번째 터미널에서 프론트엔드를 실행합니다.
@@ -60,8 +60,17 @@ mvn -f frontend/pom.xml compile exec:java -Dexec.args="http://localhost:8080 srs
 
 작업 명세서 모드에서 입차·출차·정기권 등록은 상태를 변경하므로 `POST`, 현황·영수증·검색 조회는 `GET`을 사용합니다. 출차 직후와 영수증 재조회에 동일한 `{session, receipt}` 구조를 사용해 같은 화면 표시 함수를 공유합니다. 서버가 반환한 정산액을 그대로 표시하므로 과거 영수증 금액이 프론트엔드의 규칙 변경으로 달라지지 않습니다.
 
-현재 백엔드 모드는 입·출차를 `POST /api/checkin`, `POST /api/checkout`에 쿼리 파라미터로 전송합니다. `GET /api/active-vehicles?plateContains=3456`은 차량 번호에 검색어가 포함되는 입차 기록을 배열로 돌려줍니다. `GET /api/zones`는 구역별 입차 대수와 `capacity`를 제공하며, 화면은 이 서버 값으로 구역별·전체 사용률을 계산합니다.
+현재 백엔드 모드는 입·출차를 `POST /api/checkin`, `POST /api/checkout`에 쿼리 파라미터로 전송합니다. `GET /api/vehicles?q=3456`은 차량 번호에 검색어가 포함되는 입차 기록과 검색 건수를 `{vehicles, count}` 형태로 돌려줍니다. `GET /api/zones`는 구역별 입차 대수와 `capacity`를 제공하며, 화면은 이 서버 값으로 구역별·전체 사용률을 계산합니다.
+
+## 12월 4일 데모 변경 사항
+
+| 항목 | 이전 데모 | 이번 데모 |
+| --- | --- | --- |
+| 백엔드 구조 | `ParkingStoreAndServer`가 서버와 데이터를 함께 관리 | `ParkingBackendMain`이 실행을 시작하고 `ParkingApiServer`와 `ParkingStore`가 요청 처리와 주차 데이터를 각각 담당 |
+| 차량 검색 | `/api/active-vehicles?plateContains=…`의 배열 응답 | `/api/vehicles?q=…`의 목록과 건수 응답을 사용하며, 먼저 입차한 차량부터 표시 |
+| 점유율 | 구역별 최대 수용량과 입차 대수로 표시 | 새 서버의 `/api/zones`에 최대 수용량을 복원해 게이지와 만차 제한을 이어서 사용 |
+| Windows 빌드 검증 | 실행 파일 시작과 서버 상태 확인 | 시작에 더해 한글 번호 두 대 입차, 부분 검색, 구역 수용량, 출차 요금 및 점유 감소까지 확인 |
 
 ## 검증 및 데모
 
-`mvn verify`는 입력 검증과 로컬 HTTP 테스트 서버를 사용한 프론트엔드 계약 테스트를 실행합니다. 현재 백엔드 시연은 전기차 입차 → 전기차 구역 대수 확인 → 중복 입차 오류 확인 → 출차 영수증 확인 → 관리자 현황에서 대수 감소 확인 순서로 진행할 수 있습니다.
+`mvn verify`는 입력 검증과 로컬 HTTP 테스트 서버를 사용한 프론트엔드 계약 테스트를 실행합니다. 데모는 전기차 `12가3456`과 일반 차량 `34나3456` 입차 → 관리자 화면에서 `3456` 검색으로 두 대 확인 → 전기차 구역 `1/4대 · 25%` 확인 → 전기차 출차와 영수증 확인 → 검색 결과 한 대 및 전기차 구역 `0/4대 · 0%` 확인 순서로 진행할 수 있습니다.

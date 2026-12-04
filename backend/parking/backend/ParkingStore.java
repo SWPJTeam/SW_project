@@ -49,6 +49,10 @@ public class ParkingStore {
     }
 
     private final Map<String, Ticket> activeTickets = new ConcurrentHashMap<>();
+    private final Map<ZoneType, Integer> capacities = Map.of(
+            ZoneType.GENERAL, capacity("PARKING_CAPACITY_GENERAL", 20),
+            ZoneType.LARGE, capacity("PARKING_CAPACITY_LARGE", 6),
+            ZoneType.EV_CHARGING, capacity("PARKING_CAPACITY_EV", 4));
     private final List<Receipt> history = new ArrayList<>();
 
     public synchronized Ticket checkIn(String plateNumber, VehicleType type) {
@@ -61,7 +65,12 @@ public class ParkingStore {
         }
 
         Vehicle vehicle = createVehicle(normalizedPlate, type);
-        Ticket ticket = new Ticket(normalizedPlate, type, vehicle.targetZone(), Instant.now());
+        ZoneType zone = vehicle.targetZone();
+        long occupied = activeTickets.values().stream().filter(ticket -> ticket.zoneType == zone).count();
+        if (occupied >= capacities.get(zone)) {
+            throw new IllegalStateException("해당 구역에 빈 주차 면이 없습니다: " + zone);
+        }
+        Ticket ticket = new Ticket(normalizedPlate, type, zone, Instant.now());
         activeTickets.put(normalizedPlate, ticket);
         return ticket;
     }
@@ -101,6 +110,10 @@ public class ParkingStore {
         return counts;
     }
 
+    Map<ZoneType, Integer> zoneCapacities() {
+        return capacities;
+    }
+
     public synchronized int activeCount() {
         return activeTickets.size();
     }
@@ -119,6 +132,22 @@ public class ParkingStore {
 
     public synchronized List<Receipt> getHistory() {
         return new ArrayList<>(history);
+    }
+
+    private static int capacity(String variable, int fallback) {
+        String value = System.getenv(variable);
+        if (value == null || value.isBlank()) {
+            return fallback;
+        }
+        try {
+            int count = Integer.parseInt(value.trim());
+            if (count >= 0 && count <= Integer.MAX_VALUE / ZoneType.values().length) {
+                return count;
+            }
+        } catch (NumberFormatException ignored) {
+            // Report the specific configuration field below.
+        }
+        throw new IllegalArgumentException(variable + "에는 0 이상의 유효한 주차 면수를 입력해야 합니다.");
     }
 
     private long applyDiscount(long baseFee, DiscountKind discountKind) {

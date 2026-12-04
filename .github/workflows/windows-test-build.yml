@@ -59,6 +59,27 @@ jobs:
               }
             }
             if (!$ready) { throw "The packaged backend did not become ready." }
+            $api = "http://127.0.0.1:8080/api"
+            $ev = [uri]::EscapeDataString("12가3456")
+            $car = [uri]::EscapeDataString("34나3456")
+            $null = Invoke-RestMethod -Method Post -Uri "$api/checkin?plate=$ev&type=EV"
+            $null = Invoke-RestMethod -Method Post -Uri "$api/checkin?plate=$car&type=CAR"
+            $matches = Invoke-RestMethod -Uri "$api/vehicles?q=3456"
+            if ($matches.count -ne 2 -or $matches.vehicles.plate -notcontains "12가3456" -or
+                $matches.vehicles.plate -notcontains "34나3456") {
+              throw "Partial plate search did not return both vehicles."
+            }
+            $zones = Invoke-RestMethod -Uri "$api/zones"
+            if ($zones.activeCount -ne 2 -or $zones.EV_CHARGING -ne 1 -or $zones.capacity.EV_CHARGING -ne 4) {
+              throw "Zone occupancy or capacity is incorrect."
+            }
+            $receipt = Invoke-RestMethod -Method Post -Uri "$api/checkout?plate=$ev&discount=NONE"
+            if ($receipt.fee -ne 600) { throw "The packaged backend charged an unexpected fee." }
+            $matchesAfterExit = Invoke-RestMethod -Uri "$api/vehicles?q=3456"
+            $zonesAfterExit = Invoke-RestMethod -Uri "$api/zones"
+            if ($matchesAfterExit.count -ne 1 -or $zonesAfterExit.EV_CHARGING -ne 0) {
+              throw "The parked vehicle list or zone count did not update after checkout."
+            }
             $ui = Start-Process "$image/ParkingManager.exe" -PassThru
             Start-Sleep -Seconds 5
             if ($ui.HasExited) { throw "The packaged desktop app exited." }

@@ -44,9 +44,9 @@ final class PrototypeParkingApi {
     }
 
     List<Ticket> activeVehicles(String plateContains) throws IOException, InterruptedException {
-        Ticket[] tickets = http.prototypeRequest("/api/active-vehicles", Map.of("plateContains", plateContains),
-                false, Ticket[].class);
-        return List.of(tickets);
+        VehicleList result = http.prototypeRequest("/api/vehicles", Map.of("q", plateContains),
+                false, VehicleList.class);
+        return result.vehicles();
     }
 
     static String displayText(String text) {
@@ -54,6 +54,8 @@ final class PrototypeParkingApi {
         return ESCAPED_PLATE_TEXT.matcher(text).replaceAll(match -> Matcher.quoteReplacement(
                 URLDecoder.decode(match.group(), StandardCharsets.UTF_8)));
     }
+
+    private record VehicleList(@JsonProperty(required = true) List<Ticket> vehicles) {}
 
     record Ticket(@JsonProperty(required = true) String plate, VehicleType type, ZoneType zone, String entryTime) {}
 

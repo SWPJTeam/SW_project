@@ -39,10 +39,15 @@ public class ParkingApiServer {
                 return;
             }
             Map<String, Integer> summary = store.zoneSummary();
-            String json = String.format(
-                    "{\"GENERAL\":%d,\"LARGE\":%d,\"EV_CHARGING\":%d,\"activeCount\":%d}",
-                    summary.get("GENERAL"), summary.get("LARGE"), summary.get("EV_CHARGING"), store.activeCount()
-            );
+            Map<ZoneType, Integer> capacities = store.zoneCapacities();
+            int total = summary.values().stream().mapToInt(Integer::intValue).sum();
+            String json = String.format("""
+                    {"GENERAL":%d,"LARGE":%d,"EV_CHARGING":%d,"activeCount":%d,
+                     "capacity":{"GENERAL":%d,"LARGE":%d,"EV_CHARGING":%d}}
+                    """,
+                    summary.get("GENERAL"), summary.get("LARGE"), summary.get("EV_CHARGING"), total,
+                    capacities.get(ZoneType.GENERAL), capacities.get(ZoneType.LARGE),
+                    capacities.get(ZoneType.EV_CHARGING));
             sendJson(exchange, 200, json);
         });
 
