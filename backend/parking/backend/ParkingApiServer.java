@@ -25,11 +25,13 @@ public class ParkingApiServer {
     public void start() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
 
+        /*
         server.createContext("/api/health", exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
                 return;
             }
+            */
             sendJson(exchange, 200, "{\"status\":\"ok\"}");
         });
 
@@ -56,6 +58,7 @@ public class ParkingApiServer {
                 sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
                 return;
             }
+            /*
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
             List<ParkingStore.Ticket> tickets = store.getActiveTickets(params.get("q"));
             StringBuilder sb = new StringBuilder("{\"vehicles\":[");
@@ -70,6 +73,7 @@ public class ParkingApiServer {
             sb.append("],\"count\":").append(tickets.size()).append("}");
             sendJson(exchange, 200, sb.toString());
         });
+        */
 
         server.createContext("/api/active-vehicles", exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
