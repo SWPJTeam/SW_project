@@ -130,9 +130,9 @@ public class ParkingStore {
         return list;
     }
 
-    public synchronized List<Receipt> getHistory() {
+    /*public synchronized List<Receipt> getHistory() {
         return new ArrayList<>(history);
-    }
+    }*/
 
     private static int capacity(String variable, int fallback) {
         String value = System.getenv(variable);
