@@ -31,9 +31,9 @@ public class ParkingApiServer {
                 sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
                 return;
             }
-            */
             sendJson(exchange, 200, "{\"status\":\"ok\"}");
         });
+        */
 
         server.createContext("/api/zones", exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -53,12 +53,12 @@ public class ParkingApiServer {
             sendJson(exchange, 200, json);
         });
 
+        /*
         server.createContext("/api/vehicles", exchange -> {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 sendJson(exchange, 405, "{\"error\":\"허용되지 않는 요청 방식입니다.\"}");
                 return;
             }
-            /*
             Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
             List<ParkingStore.Ticket> tickets = store.getActiveTickets(params.get("q"));
             StringBuilder sb = new StringBuilder("{\"vehicles\":[");
